@@ -1,10 +1,14 @@
 package main
 
 import (
+	"compress/gzip"
 	"database/sql"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"html-preview-studio/views"
+	"io"
+	"io/fs"
 	"log"
 	"math"
 	"net/http"
@@ -12,12 +16,64 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
+//go:embed assets/*
+var embeddedAssets embed.FS
+
 var db *sql.DB
+
+var gzipPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+type gzipResponseWriter struct {
+	io.Writer
+	http.ResponseWriter
+}
+
+func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	return g.Writer.Write(b)
+}
+
+// Middleware: Enterprise Security Headers + Gzip Compression
+func withOptimizationMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 1. Enterprise Security Hardening Headers
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Vary", "Accept-Encoding")
+
+		// 2. High-Speed Gzip Compression via sync.Pool
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Del("Content-Length")
+
+			gz := gzipPool.Get().(*gzip.Writer)
+			gz.Reset(w)
+			defer func() {
+				_ = gz.Close()
+				gzipPool.Put(gz)
+			}()
+
+			gzw := &gzipResponseWriter{Writer: gz, ResponseWriter: w}
+			next.ServeHTTP(gzw, r)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
 
 func initDB() {
 	dataDir := filepath.Join(".", "data")
@@ -25,12 +81,17 @@ func initDB() {
 		log.Fatalf("Failed to create data directory: %v", err)
 	}
 
+	// 3. Tuned SQLite Pragma Parameters for High Concurrency & Low Latency
 	dbPath := filepath.Join(dataDir, "previews.db")
+	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-20000)&_pragma=temp_store(MEMORY)"
 	var err error
-	db, err = sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)")
+	db, err = sql.Open("sqlite", dsn)
 	if err != nil {
 		log.Fatalf("Failed to open SQLite database: %v", err)
 	}
+	db.SetMaxOpenConns(16)
+	db.SetMaxIdleConns(16)
+	db.SetConnMaxLifetime(0)
 
 	schema := `
 	CREATE TABLE IF NOT EXISTS previews (
@@ -43,7 +104,10 @@ func initDB() {
 		boss_review TEXT DEFAULT '',
 		created_at TEXT NOT NULL,
 		updated_at TEXT NOT NULL
-	);`
+	);
+	CREATE INDEX IF NOT EXISTS idx_previews_title ON previews(title);
+	CREATE INDEX IF NOT EXISTS idx_previews_client ON previews(client_name);
+	`
 	if _, err := db.Exec(schema); err != nil {
 		log.Fatalf("Failed to initialize schema: %v", err)
 	}
@@ -128,6 +192,7 @@ func initDB() {
 	}
 }
 
+// 2. Projection Optimization: Omit large html_code column from list queries
 func queryPreviews(search string, page, limit int) (items []views.Preview, total int, totalAll int) {
 	if page < 1 {
 		page = 1
@@ -147,13 +212,17 @@ func queryPreviews(search string, page, limit int) (items []views.Preview, total
 		args = []any{like, like, like, like, like}
 	}
 
-	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM previews %s", where)
-	_ = db.QueryRow(countQuery, args...).Scan(&total)
+	if search == "" {
+		total = totalAll
+	} else {
+		countQuery := fmt.Sprintf("SELECT COUNT(*) FROM previews %s", where)
+		_ = db.QueryRow(countQuery, args...).Scan(&total)
+	}
 
 	listArgs := append([]any{}, args...)
 	listArgs = append(listArgs, limit, offset)
 	rowsQuery := fmt.Sprintf(`
-		SELECT id, title, client_name, submit_date, html_code, client_note, boss_review, created_at, updated_at
+		SELECT id, title, client_name, submit_date, client_note, boss_review, created_at, updated_at
 		FROM previews %s
 		ORDER BY id DESC
 		LIMIT ? OFFSET ?`, where)
@@ -166,7 +235,7 @@ func queryPreviews(search string, page, limit int) (items []views.Preview, total
 
 	for rows.Next() {
 		var p views.Preview
-		if err := rows.Scan(&p.ID, &p.Title, &p.ClientName, &p.SubmitDate, &p.HTMLCode, &p.ClientNote, &p.BossReview, &p.CreatedAt, &p.UpdatedAt); err == nil {
+		if err := rows.Scan(&p.ID, &p.Title, &p.ClientName, &p.SubmitDate, &p.ClientNote, &p.BossReview, &p.CreatedAt, &p.UpdatedAt); err == nil {
 			items = append(items, p)
 		}
 	}
@@ -222,6 +291,22 @@ func main() {
 
 	mux := http.NewServeMux()
 
+	// 4. Embedded Static Assets with Immutable 1-Year Cache & ETag
+	assetsSubFS, err := fs.Sub(embeddedAssets, "assets")
+	if err != nil {
+		log.Fatalf("Failed to mount embedded assets: %v", err)
+	}
+	staticServer := http.FileServer(http.FS(assetsSubFS))
+	mux.HandleFunc("/static/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		w.Header().Set("ETag", `"v2-go-templ-htmx"`)
+		if r.Header.Get("If-None-Match") == `"v2-go-templ-htmx"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		http.StripPrefix("/static/", staticServer).ServeHTTP(w, r)
+	})
+
 	// Root full page
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -240,7 +325,7 @@ func main() {
 		_ = views.AppContent(data).Render(r.Context(), w)
 	})
 
-	// HTMX Partial: Table + Pagination only (for fast live search & pagination)
+	// HTMX Partial: Table + Pagination only
 	mux.HandleFunc("/htmx/table", func(w http.ResponseWriter, r *http.Request) {
 		data := buildPageData(r, "list", nil)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -331,7 +416,7 @@ func main() {
 		_ = views.AppContent(data).Render(r.Context(), w)
 	})
 
-	// Raw HTML Render Endpoint (Fullscreen & Iframe)
+	// Raw HTML Render Endpoint
 	mux.HandleFunc("/render/", func(w http.ResponseWriter, r *http.Request) {
 		idStr := strings.TrimPrefix(r.URL.Path, "/render/")
 		id, err := strconv.ParseInt(idStr, 10, 64)
@@ -357,7 +442,7 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status":     "ok",
-			"engine":     "Hyper-Performance (Go + Templ + HTMX)",
+			"engine":     "Hyper-Performance v2 (Go + Templ + HTMX + Gzip + Embedded Assets)",
 			"dbActive":   err == nil,
 			"totalItems": count,
 			"host":       r.Host,
@@ -368,8 +453,8 @@ func main() {
 	if port == "" {
 		port = "3000"
 	}
-	log.Printf("HTML Preview Studio (Go + Templ + HTMX) listening on 0.0.0.0:%s", port)
-	if err := http.ListenAndServe("0.0.0.0:"+port, mux); err != nil {
+	log.Printf("HTML Preview Studio v2 (Go + Templ + HTMX) listening on 0.0.0.0:%s", port)
+	if err := http.ListenAndServe("0.0.0.0:"+port, withOptimizationMiddleware(mux)); err != nil {
 		log.Fatal(err)
 	}
 }
