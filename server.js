@@ -194,7 +194,7 @@ app.post('/api/previews', (req, res) => {
     if (!title || !client_name || !submit_date || !html_code) {
       return res.status(400).json({
         success: false,
-        error: 'Judul Prototype, Tanggal Submit, Nama Client, dan Kode HTML wajib diisi.'
+        error: 'Judul Prototype, Tanggal Submit, Nama Uploader, dan Kode HTML wajib diisi.'
       });
     }
 
@@ -238,7 +238,7 @@ app.put('/api/previews/:id', (req, res) => {
     if (!title || !client_name || !submit_date || !html_code) {
       return res.status(400).json({
         success: false,
-        error: 'Judul Prototype, Tanggal Submit, Nama Client, dan Kode HTML wajib diisi.'
+        error: 'Judul Prototype, Tanggal Submit, Nama Uploader, dan Kode HTML wajib diisi.'
       });
     }
 
