@@ -1,0 +1,652 @@
+package views
+
+import "fmt"
+
+templ Page(data ListPageData) {
+	<!DOCTYPE html>
+	<html lang="id">
+		<head>
+			<meta charset="UTF-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+			<title>HTML Preview Studio — Hyper-Performance (Go + Templ + HTMX)</title>
+			<script src="https://cdn.tailwindcss.com"></script>
+			<script src="https://unpkg.com/htmx.org@2.0.3"></script>
+			<link rel="preconnect" href="https://fonts.googleapis.com"/>
+			<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+			<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+			<style>
+				body {
+					font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+					background-color: #f8fafc;
+					color: #0f172a;
+				}
+				.code-editor {
+					font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+					background-color: #0b1323;
+					color: #e2e8f0;
+				}
+				.code-editor::placeholder {
+					color: #64748b;
+				}
+				.table-scroll::-webkit-scrollbar {
+					height: 10px;
+				}
+				.table-scroll::-webkit-scrollbar-track {
+					background: #e2e8f0;
+					border-radius: 6px;
+				}
+				.table-scroll::-webkit-scrollbar-thumb {
+					background: #94a3b8;
+					border-radius: 6px;
+				}
+				.table-scroll::-webkit-scrollbar-thumb:hover {
+					background: #64748b;
+				}
+				.htmx-indicator {
+					display: none;
+				}
+				.htmx-request .htmx-indicator {
+					display: inline-block;
+				}
+			</style>
+		</head>
+		<body class="min-h-screen flex flex-col">
+			@AppContent(data)
+			<!-- Modal Container for Live Preview -->
+			<div id="modal-container"></div>
+			<script>
+				function updateCharCount() {
+					const el = document.getElementById('input-html');
+					const counter = document.getElementById('char-counter');
+					if (el && counter) {
+						counter.textContent = el.value.length.toLocaleString('id-ID') + ' characters';
+					}
+				}
+				function clearHtmlCode() {
+					const el = document.getElementById('input-html');
+					if (el) {
+						el.value = '';
+						updateCharCount();
+					}
+				}
+				function setIframeWidth(w) {
+					const ifr = document.getElementById('preview-iframe');
+					if (ifr) ifr.style.width = w;
+				}
+				function closePreviewModal() {
+					const m = document.getElementById('modal-container');
+					if (m) m.innerHTML = '';
+				}
+				function previewLiveFromEditor() {
+					const htmlEl = document.getElementById('input-html');
+					if (!htmlEl || !htmlEl.value.trim()) {
+						alert('Masukkan kode HTML terlebih dahulu untuk melihat preview.');
+						return;
+					}
+					const titleEl = document.getElementById('input-title');
+					const uploaderEl = document.getElementById('input-client');
+					const title = (titleEl && titleEl.value) ? titleEl.value : 'Draft Prototype Preview';
+					const uploader = (uploaderEl && uploaderEl.value) ? uploaderEl.value : 'Draft Uploader';
+
+					const container = document.getElementById('modal-container');
+					container.innerHTML = `
+						<div class="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex flex-col p-2 sm:p-5">
+							<div class="bg-white w-full h-full rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
+								<div class="px-4 sm:px-6 py-3.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+									<div class="flex items-center gap-3">
+										<span class="px-2.5 py-1 rounded-md bg-blue-600 text-xs font-bold">DRAFT</span>
+										<div>
+											<h3 class="font-bold text-sm sm:text-base text-white" id="draft-m-title"></h3>
+											<p class="text-xs text-slate-400" id="draft-m-sub"></p>
+										</div>
+									</div>
+									<div class="flex items-center gap-2">
+										<div class="hidden sm:flex items-center bg-slate-800 p-1 rounded-lg border border-slate-700 text-xs">
+											<button type="button" onclick="setIframeWidth('100%')" class="px-2.5 py-1 rounded-md bg-slate-700 text-white font-medium">Desktop</button>
+											<button type="button" onclick="setIframeWidth('768px')" class="px-2.5 py-1 rounded-md text-slate-300 hover:text-white font-medium">Tablet</button>
+											<button type="button" onclick="setIframeWidth('390px')" class="px-2.5 py-1 rounded-md text-slate-300 hover:text-white font-medium">Mobile</button>
+										</div>
+										<button type="button" onclick="closePreviewModal()" class="p-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white transition">
+											✕
+										</button>
+									</div>
+								</div>
+								<div class="flex-1 bg-slate-200/80 flex justify-center overflow-auto">
+									<iframe id="preview-iframe" class="w-full h-full bg-white shadow-lg transition-all duration-200" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"></iframe>
+								</div>
+							</div>
+						</div>
+					`;
+					document.getElementById('draft-m-title').textContent = title;
+					document.getElementById('draft-m-sub').textContent = uploader;
+					document.getElementById('preview-iframe').srcdoc = htmlEl.value;
+				}
+				function loadSampleGoldinCode() {
+					const t = document.getElementById('input-title');
+					const c = document.getElementById('input-client');
+					const n = document.getElementById('input-note');
+					const r = document.getElementById('input-review');
+					const h = document.getElementById('input-html');
+					if (t) t.value = 'Goldin – Prototype Landing Page v1';
+					if (c) c.value = 'PT Goldin Indo Jaya / John Doe';
+					if (n) n.value = 'Prototype halaman landing page dan simulasi buyback emas fisik 24K.';
+					if (r) r.value = 'Desain header dan kalkulator buyback sudah sesuai standar branding Raja Emas.';
+					if (h) {
+						h.value = "<!DOCTYPE html>\n<html lang=\"id\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <title>Goldin — Prototype Landing Page v1</title>\n  <script src=\"https://cdn.tailwindcss.com\"><\/script>\n</head>\n<body class=\"bg-slate-950 text-white min-h-screen flex flex-col justify-center items-center p-8\">\n  <div class=\"max-w-xl w-full bg-slate-900 border border-amber-500/30 rounded-3xl p-8 text-center shadow-2xl\">\n    <span class=\"px-3 py-1 rounded-full bg-amber-500/10 text-amber-400 text-xs font-bold uppercase tracking-wider\">Goldin Prototype v1 (Go + Templ + HTMX)</span>\n    <h1 class=\"text-3xl font-extrabold mt-4 bg-gradient-to-r from-amber-200 via-amber-400 to-amber-500 bg-clip-text text-transparent\">\n      Tabungan Emas 24K Real-Time\n    </h1>\n    <p class=\"text-slate-400 text-sm mt-3 leading-relaxed\">\n      Setiap saldo gramasi terhubung langsung 1:1 dengan nomor seri (SN) emas fisik di brankas Raja Emas Indonesia.\n    </p>\n    <div class=\"mt-6 p-4 rounded-2xl bg-slate-950/80 border border-slate-800 flex items-center justify-between\">\n      <div class=\"text-left\">\n        <div class=\"text-xs text-slate-400\">Harga Emas 24K</div>\n        <div class=\"text-xl font-bold text-amber-400\">Rp 1.425.000 / gr</div>\n      </div>\n      <button class=\"px-5 py-2.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-xs hover:bg-amber-300 transition\">\n        Beli Emas Sekarang\n      </button>\n    </div>\n  </div>\n</body>\n</html>";
+						updateCharCount();
+					}
+				}
+			</script>
+		</body>
+	</html>
+}
+
+templ AppContent(data ListPageData) {
+	<div id="app-shell" class="min-h-screen flex flex-col">
+		<!-- Top Navbar -->
+		<header class="bg-white border-b border-slate-200/90 sticky top-0 z-30">
+			<div class="max-w-7xl mx-auto px-4 sm:px-8 h-20 flex items-center justify-between gap-4">
+				<!-- Brand Left -->
+				<div class="flex items-center gap-3.5">
+					<button
+						hx-get="/htmx/list"
+						hx-target="#app-shell"
+						hx-swap="outerHTML"
+						class="w-11 h-11 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-sm shadow-blue-600/20 select-none cursor-pointer"
+					>
+						<svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path>
+						</svg>
+					</button>
+					<div>
+						<div class="flex items-center gap-2.5">
+							<h1 class="text-lg font-extrabold tracking-tight text-slate-900">HTML Preview Studio</h1>
+							<span class="px-2.5 py-0.5 text-[11px] font-bold rounded-full bg-blue-50 text-blue-600 border border-blue-200/60">Dokploy Go + Templ + HTMX</span>
+						</div>
+						<div class="flex items-center gap-2 text-xs mt-0.5">
+							<span class="inline-flex items-center gap-1.5 text-slate-500 font-medium">
+								<span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+								<span>{ data.Host }</span>
+							</span>
+							<span class="text-slate-300">|</span>
+							<span class="text-blue-600 font-semibold">Database Active (Ready)</span>
+						</div>
+					</div>
+				</div>
+				<!-- Navigation Pills Right -->
+				<div class="bg-slate-100/90 p-1.5 rounded-xl border border-slate-200/70 flex items-center gap-1">
+					<button
+						hx-get="/htmx/list"
+						hx-target="#app-shell"
+						hx-swap="outerHTML"
+						class={ "flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all", templ.KV("bg-white text-blue-600 shadow-sm", data.ActiveTab == "list"), templ.KV("text-slate-600 hover:text-slate-900", data.ActiveTab != "list") }
+					>
+						<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"></path>
+						</svg>
+						<span>Daftar Preview</span>
+						<span class="px-1.5 py-0.2 bg-blue-100 text-blue-700 rounded-md text-xs font-bold">{ IntToStr(data.TotalAll) }</span>
+					</button>
+					<button
+						hx-get="/htmx/form"
+						hx-target="#app-shell"
+						hx-swap="outerHTML"
+						class={ "flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all", templ.KV("bg-white text-blue-600 shadow-sm", data.ActiveTab == "form"), templ.KV("text-slate-600 hover:text-slate-900", data.ActiveTab != "form") }
+					>
+						<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3m0 0v3m0-3h3m-3 0H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+						</svg>
+						if data.EditItem != nil {
+							<span>{ fmt.Sprintf("Edit #%d", data.EditItem.ID) }</span>
+						} else {
+							<span>Input Code (Admin)</span>
+						}
+					</button>
+				</div>
+			</div>
+		</header>
+		<!-- Main Body -->
+		<main class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">
+			if data.ActiveTab == "form" {
+				@FormSection(data)
+			} else {
+				@ListSection(data)
+			}
+		</main>
+	</div>
+}
+
+templ ListSection(data ListPageData) {
+	<section class="space-y-5">
+		<!-- Search Bar Card -->
+		<div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+			<div class="relative flex-1">
+				<svg class="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+				</svg>
+				<input
+					name="search"
+					type="text"
+					value={ data.Search }
+					placeholder="Cari berdasarkan Judul, Nama Uploader, Catatan, atau Review..."
+					hx-get="/htmx/table"
+					hx-trigger="keyup changed delay:200ms, search"
+					hx-target="#table-card-container"
+					hx-swap="outerHTML"
+					class="w-full pl-11 pr-4 py-2.5 bg-slate-50/80 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition"
+				/>
+			</div>
+			<div class="flex items-center gap-2">
+				<button
+					hx-get="/htmx/form"
+					hx-target="#app-shell"
+					hx-swap="outerHTML"
+					class="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-semibold text-sm rounded-xl shadow-sm shadow-blue-600/20 flex items-center justify-center gap-2 transition"
+				>
+					<span>+ Input Preview Baru</span>
+				</button>
+				<button
+					hx-get="/htmx/list"
+					hx-target="#app-shell"
+					hx-swap="outerHTML"
+					title="Refresh Data"
+					class="p-2.5 bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-xl transition"
+				>
+					<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+					</svg>
+				</button>
+			</div>
+		</div>
+		@TableCard(data)
+	</section>
+}
+
+templ TableCard(data ListPageData) {
+	<div id="table-card-container" class="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+		<div class="overflow-x-auto table-scroll">
+			<table class="w-full text-left border-collapse min-w-[920px]">
+				<thead>
+					<tr class="border-b border-slate-200/80 bg-slate-50/70 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+						<th class="py-3.5 px-5 w-16">ID</th>
+						<th class="py-3.5 px-4 w-56">JUDUL PROTOTYPE</th>
+						<th class="py-3.5 px-4 w-40">UPLOADER</th>
+						<th class="py-3.5 px-4 w-32">TGL SUBMIT</th>
+						<th class="py-3.5 px-4 w-60">CATATAN UPLOADER (NOTE)</th>
+						<th class="py-3.5 px-4 w-64">REVIEW ATASAN</th>
+						<th class="py-3.5 px-5 text-right w-48">AKSI &amp; PREVIEW</th>
+					</tr>
+				</thead>
+				<tbody class="divide-y divide-slate-200/60 text-sm">
+					if len(data.Items) == 0 {
+						<tr>
+							<td colspan="7" class="py-14 text-center">
+								<div class="text-slate-400 font-medium text-sm">Belum ada data prototype HTML yang sesuai.</div>
+								<button
+									hx-get="/htmx/form"
+									hx-target="#app-shell"
+									hx-swap="outerHTML"
+									class="mt-3 px-4 py-2 rounded-xl bg-blue-50 text-blue-600 text-xs font-bold hover:bg-blue-100 transition"
+								>
+									+ Tambah Prototype Pertama
+								</button>
+							</td>
+						</tr>
+					} else {
+						for _, item := range data.Items {
+							<tr class="hover:bg-slate-50/80 transition group">
+								<td class="py-4 px-5 font-semibold text-slate-400 text-xs">{ fmt.Sprintf("#%d", item.ID) }</td>
+								<td class="py-4 px-4">
+									<button
+										hx-get={ fmt.Sprintf("/htmx/modal/%d", item.ID) }
+										hx-target="#modal-container"
+										hx-swap="innerHTML"
+										class="text-left group-hover:text-blue-700 font-bold text-blue-600 hover:underline block text-sm"
+									>
+										{ item.Title }
+									</button>
+									<div class="text-[11px] text-slate-400 mt-0.5">{ fmt.Sprintf("Dibuat: %s", FormatIndoDate(item.CreatedAt)) }</div>
+								</td>
+								<td class="py-4 px-4">
+									<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200/70 text-xs font-medium">
+										<svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+											<path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path>
+										</svg>
+										<span>{ item.ClientName }</span>
+									</span>
+								</td>
+								<td class="py-4 px-4 font-mono text-xs text-slate-600 font-medium">{ item.SubmitDate }</td>
+								<td class="py-4 px-4">
+									if item.ClientNote != "" {
+										<div class="text-slate-600 text-xs leading-relaxed line-clamp-3">{ item.ClientNote }</div>
+									} else {
+										<span class="text-slate-400 text-xs italic">Tidak ada catatan</span>
+									}
+								</td>
+								<td class="py-4 px-4">
+									if item.BossReview != "" {
+										<div class="p-2.5 rounded-xl bg-amber-50/90 border border-amber-200/80 text-xs leading-relaxed">
+											<div class="font-extrabold text-[10px] uppercase tracking-wider text-amber-800 mb-0.5">REVIEW ATASAN:</div>
+											<div class="text-amber-950 font-medium">{ item.BossReview }</div>
+										</div>
+									} else {
+										<span class="text-slate-400 text-xs italic">Belum ada review</span>
+									}
+								</td>
+								<td class="py-4 px-5 text-right">
+									<div class="inline-flex items-center justify-end gap-1.5">
+										<button
+											hx-get={ fmt.Sprintf("/htmx/modal/%d", item.ID) }
+											hx-target="#modal-container"
+											hx-swap="innerHTML"
+											class="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-600 text-blue-600 hover:text-white border border-blue-200/70 text-xs font-bold inline-flex items-center gap-1.5 transition"
+										>
+											<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+												<path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path>
+												<path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path>
+											</svg>
+											<span>Preview</span>
+										</button>
+										<a
+											href={ templ.SafeURL(fmt.Sprintf("/render/%d", item.ID)) }
+											target="_blank"
+											title="Buka Fullscreen di Tab Baru"
+											class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+										>
+											<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+												<path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path>
+											</svg>
+										</a>
+										<button
+											hx-get={ fmt.Sprintf("/htmx/form?id=%d", item.ID) }
+											hx-target="#app-shell"
+											hx-swap="outerHTML"
+											title="Edit Prototype & Review"
+											class="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition"
+										>
+											<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+												<path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path>
+											</svg>
+										</button>
+										<button
+											hx-delete={ fmt.Sprintf("/htmx/previews/%d", item.ID) }
+											hx-confirm={ fmt.Sprintf("Hapus prototype HTML #%d ini?", item.ID) }
+											hx-target="#app-shell"
+											hx-swap="outerHTML"
+											title="Hapus"
+											class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+										>
+											<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+												<path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+											</svg>
+										</button>
+									</div>
+								</td>
+							</tr>
+						}
+					}
+				</tbody>
+			</table>
+		</div>
+		<!-- Pagination Footer -->
+		<div class="px-5 py-4 bg-white border-t border-slate-200/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+			<div>
+				if data.Total == 0 {
+					Menampilkan data 0 - 0 dari total 0 items (Maksimal 15 per halaman)
+				} else {
+					{ fmt.Sprintf("Menampilkan data %d - %d dari total %d items (Maksimal %d per halaman)", (data.Page-1)*data.Limit+1, minInt(data.Total, data.Page*data.Limit), data.Total, data.Limit) }
+				}
+			</div>
+			<div class="flex items-center gap-1.5">
+				if data.Page <= 1 {
+					<button disabled class="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-300 bg-slate-50 cursor-not-allowed">&lt; Previous</button>
+				} else {
+					<button
+						hx-get={ fmt.Sprintf("/htmx/table?page=%d&search=%s", data.Page-1, data.Search) }
+						hx-target="#table-card-container"
+						hx-swap="outerHTML"
+						class="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 bg-white font-medium transition"
+					>
+						&lt; Previous
+					</button>
+				}
+				<span class="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-bold">{ IntToStr(data.Page) }</span>
+				if data.Page >= data.TotalPages {
+					<button disabled class="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-300 bg-slate-50 cursor-not-allowed">Next &gt;</button>
+				} else {
+					<button
+						hx-get={ fmt.Sprintf("/htmx/table?page=%d&search=%s", data.Page+1, data.Search) }
+						hx-target="#table-card-container"
+						hx-swap="outerHTML"
+						class="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 bg-white font-medium transition"
+					>
+						Next &gt;
+					</button>
+				}
+			</div>
+		</div>
+	</div>
+}
+
+templ FormSection(data ListPageData) {
+	<section>
+		<div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-6 sm:p-8">
+			<!-- Form Header -->
+			<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-100">
+				<div>
+					<div class="flex items-center gap-2.5">
+						<div class="text-blue-600">
+							<svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+								<path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+							</svg>
+						</div>
+						if data.EditItem != nil {
+							<h2 class="text-xl font-bold text-slate-900">{ fmt.Sprintf("Edit Prototype HTML (#%d)", data.EditItem.ID) }</h2>
+						} else {
+							<h2 class="text-xl font-bold text-slate-900">Input &amp; Submission Prototype HTML</h2>
+						}
+					</div>
+					<p class="text-xs sm:text-sm text-slate-500 mt-1">Masukkan kode HTML prototype dari uploader beserta catatan dan kolom review atasan.</p>
+				</div>
+				<button
+					type="button"
+					onclick="loadSampleGoldinCode()"
+					class="self-start sm:self-auto px-4 py-2 rounded-xl bg-amber-50 hover:bg-amber-100/80 text-amber-800 border border-amber-200/90 text-xs font-bold flex items-center gap-1.5 transition shadow-sm"
+				>
+					<span>✨ Muat Contoh Code (Goldin Prototype)</span>
+				</button>
+			</div>
+			<!-- Form Body -->
+			<form
+				hx-post="/htmx/previews"
+				hx-target="#app-shell"
+				hx-swap="outerHTML"
+				class="mt-6 space-y-5"
+			>
+				if data.EditItem != nil {
+					<input type="hidden" name="id" value={ Int64ToStr(data.EditItem.ID) }/>
+				}
+				<!-- Judul Prototype -->
+				<div>
+					<label class="block text-xs font-bold text-slate-700 mb-2">
+						Judul Prototype / Halaman <span class="text-rose-500">*</span>
+					</label>
+					<input
+						id="input-title"
+						name="title"
+						type="text"
+						required
+						value={ editVal(data.EditItem, "title", "") }
+						placeholder="Contoh: Goldin – Prototype Landing Page v1"
+						class="w-full px-4 py-3 bg-slate-50/70 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition"
+					/>
+				</div>
+				<!-- Tanggal Submit & Nama Uploader -->
+				<div class="grid grid-cols-1 sm:grid-cols-2 gap-5">
+					<div>
+						<label class="block text-xs font-bold text-slate-700 mb-2">
+							Tanggal Submit <span class="text-rose-500">*</span>
+						</label>
+						<input
+							id="input-date"
+							name="submit_date"
+							type="date"
+							required
+							value={ editVal(data.EditItem, "submit_date", data.TodayDate) }
+							class="w-full px-4 py-3 bg-slate-50/70 border border-slate-200 rounded-xl text-sm text-slate-800 focus:outline-none focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition"
+						/>
+					</div>
+					<div>
+						<label class="block text-xs font-bold text-slate-700 mb-2">
+							Nama Uploader <span class="text-rose-500">*</span>
+						</label>
+						<input
+							id="input-client"
+							name="client_name"
+							type="text"
+							required
+							value={ editVal(data.EditItem, "client_name", "") }
+							placeholder="Contoh: PT Goldin Indo Jaya / John Doe"
+							class="w-full px-4 py-3 bg-slate-50/70 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition"
+						/>
+					</div>
+				</div>
+				<!-- Kode HTML Render -->
+				<div>
+					<div class="flex items-center justify-between mb-2">
+						<label class="block text-xs font-bold text-slate-700">
+							Kode HTML Render <span class="text-rose-500">*</span>
+						</label>
+						<div class="flex items-center gap-3 text-xs">
+							<span id="char-counter" class="text-slate-400 font-medium">
+								{ fmt.Sprintf("%d characters", len(editVal(data.EditItem, "html_code", ""))) }
+							</span>
+							<button type="button" onclick="clearHtmlCode()" class="text-slate-500 hover:text-rose-600 font-semibold transition">Clear</button>
+						</div>
+					</div>
+					<textarea
+						id="input-html"
+						name="html_code"
+						required
+						rows="12"
+						oninput="updateCharCount()"
+						placeholder="Paste kode HTML lengkap di sini (contoh: <!doctype html><html lang='id'><head>...)..."
+						class="w-full p-4 rounded-xl code-editor text-xs sm:text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500 transition resize-y"
+					>{ editVal(data.EditItem, "html_code", "") }</textarea>
+				</div>
+				<!-- Catatan Uploader & Review Atasan -->
+				<div class="grid grid-cols-1 sm:grid-cols-2 gap-5">
+					<div>
+						<label class="block text-xs font-bold text-slate-700 mb-2">
+							Catatan Uploader (Note)
+						</label>
+						<textarea
+							id="input-note"
+							name="client_note"
+							rows="4"
+							placeholder="Masukkan catatan atau spesifikasi dari uploader..."
+							class="w-full px-4 py-3 bg-slate-50/70 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition"
+						>{ editVal(data.EditItem, "client_note", "") }</textarea>
+					</div>
+					<div>
+						<label class="block text-xs font-bold text-slate-700 mb-2">
+							Review Atasan
+						</label>
+						<textarea
+							id="input-review"
+							name="boss_review"
+							rows="4"
+							placeholder="Masukkan hasil review, revisi, atau arahan dari atasan..."
+							class="w-full px-4 py-3 bg-amber-50/40 border border-amber-200/80 rounded-xl text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-amber-500 focus:ring-2 focus:ring-amber-500/15 transition"
+						>{ editVal(data.EditItem, "boss_review", "") }</textarea>
+					</div>
+				</div>
+				<!-- Action Buttons -->
+				<div class="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+					<button
+						type="button"
+						onclick="previewLiveFromEditor()"
+						class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm flex items-center gap-2 transition"
+					>
+						<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path>
+							<path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path>
+						</svg>
+						<span>Test Live Preview</span>
+					</button>
+					<div class="flex items-center gap-2.5">
+						<button
+							type="button"
+							hx-get="/htmx/list"
+							hx-target="#app-shell"
+							hx-swap="outerHTML"
+							class="px-5 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 font-semibold text-sm transition"
+						>
+							Batal
+						</button>
+						<button
+							type="submit"
+							class="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm shadow-sm shadow-blue-600/20 transition"
+						>
+							if data.EditItem != nil {
+								Simpan Perubahan
+							} else {
+								Simpan &amp; Terbitkan Preview
+							}
+						</button>
+					</div>
+				</div>
+			</form>
+		</div>
+	</section>
+}
+
+templ PreviewModal(item Preview) {
+	<div class="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex flex-col p-2 sm:p-5">
+		<div class="bg-white w-full h-full rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
+			<div class="px-4 sm:px-6 py-3.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+				<div class="flex items-center gap-3">
+					<span class="px-2.5 py-1 rounded-md bg-blue-600 text-xs font-bold">{ fmt.Sprintf("#%d", item.ID) }</span>
+					<div>
+						<h3 class="font-bold text-sm sm:text-base text-white">{ item.Title }</h3>
+						<p class="text-xs text-slate-400">{ fmt.Sprintf("%s • Submit: %s", item.ClientName, item.SubmitDate) }</p>
+					</div>
+				</div>
+				<div class="flex items-center gap-2">
+					<div class="hidden sm:flex items-center bg-slate-800 p-1 rounded-lg border border-slate-700 text-xs">
+						<button type="button" onclick="setIframeWidth('100%')" class="px-2.5 py-1 rounded-md bg-slate-700 text-white font-medium">Desktop</button>
+						<button type="button" onclick="setIframeWidth('768px')" class="px-2.5 py-1 rounded-md text-slate-300 hover:text-white font-medium">Tablet</button>
+						<button type="button" onclick="setIframeWidth('390px')" class="px-2.5 py-1 rounded-md text-slate-300 hover:text-white font-medium">Mobile</button>
+					</div>
+					<a
+						href={ templ.SafeURL(fmt.Sprintf("/render/%d", item.ID)) }
+						target="_blank"
+						class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition"
+					>
+						<span>Tab Baru</span>
+						<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path>
+						</svg>
+					</a>
+					<button
+						type="button"
+						onclick="closePreviewModal()"
+						class="p-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white transition"
+					>
+						<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path>
+						</svg>
+					</button>
+				</div>
+			</div>
+			<div class="flex-1 bg-slate-200/80 flex justify-center overflow-auto">
+				<iframe
+					id="preview-iframe"
+					src={ fmt.Sprintf("/render/%d", item.ID) }
+					class="w-full h-full bg-white shadow-lg transition-all duration-200"
+					sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
+				></iframe>
+			</div>
+		</div>
+	</div>
+}

@@ -1,0 +1,375 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"html-preview-studio/views"
+	"log"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+var db *sql.DB
+
+func initDB() {
+	dataDir := filepath.Join(".", "data")
+	if err := os.MkdirAll(dataDir, 0755); err != nil {
+		log.Fatalf("Failed to create data directory: %v", err)
+	}
+
+	dbPath := filepath.Join(dataDir, "previews.db")
+	var err error
+	db, err = sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)")
+	if err != nil {
+		log.Fatalf("Failed to open SQLite database: %v", err)
+	}
+
+	schema := `
+	CREATE TABLE IF NOT EXISTS previews (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		title TEXT NOT NULL,
+		client_name TEXT NOT NULL,
+		submit_date TEXT NOT NULL,
+		html_code TEXT NOT NULL,
+		client_note TEXT DEFAULT '',
+		boss_review TEXT DEFAULT '',
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	);`
+	if _, err := db.Exec(schema); err != nil {
+		log.Fatalf("Failed to initialize schema: %v", err)
+	}
+
+	var count int
+	_ = db.QueryRow("SELECT COUNT(*) FROM previews").Scan(&count)
+	if count == 0 {
+		sampleHTML := `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Goldin — Raja Emas Indonesia Digital Prototype (Go + Templ + HTMX)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Plus Jakarta Sans', sans-serif; background: #0f1117; color: #f3f4f6; }
+    .gold-gradient { background: linear-gradient(135deg, #d4af37 0%, #f3e5ab 50%, #aa7c11 100%); }
+    .gold-text { background: linear-gradient(135deg, #f5d77f 0%, #d4af37 50%, #e6ca65 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between p-6">
+  <header class="max-w-4xl mx-auto w-full flex items-center justify-between border-b border-gray-800 pb-4">
+    <div class="flex items-center gap-3">
+      <div class="w-10 h-10 rounded-xl gold-gradient flex items-center justify-center text-black font-extrabold text-lg">RE</div>
+      <div>
+        <h1 class="font-bold text-lg gold-text">Goldin Prototype v1</h1>
+        <p class="text-xs text-gray-400">Raja Emas Indonesia Digital Ecosystem — Go + Templ + HTMX</p>
+      </div>
+    </div>
+    <span class="px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/30">Hyper-Performance</span>
+  </header>
+
+  <main class="max-w-4xl mx-auto w-full my-12 text-center space-y-6">
+    <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-gray-800/80 border border-gray-700 text-xs text-amber-300">
+      ✨ Tabungan & Cicilan Emas Fisik 24K Terhubung Brankas 1:1
+    </div>
+    <h2 class="text-4xl sm:text-5xl font-extrabold tracking-tight leading-tight">
+      Investasi Emas Murni <br><span class="gold-text">Aman, Transparan & Real-Time</span>
+    </h2>
+    <p class="text-gray-400 max-w-2xl mx-auto text-sm sm:text-base">
+      Prototype halaman utama aplikasi Goldin yang dirender menggunakan engine Go + Templ + HTMX berkecepatan tinggi.
+    </p>
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-6 text-left">
+      <div class="p-5 rounded-2xl bg-[#161922] border border-gray-800">
+        <div class="text-xs text-gray-400">Harga Beli Emas Hari Ini</div>
+        <div class="text-2xl font-bold text-amber-400 mt-1">Rp 1.425.000 <span class="text-xs text-gray-400 font-normal">/gr</span></div>
+        <div class="text-xs text-emerald-400 mt-2">▲ +1.2% dari kemarin</div>
+      </div>
+      <div class="p-5 rounded-2xl bg-[#161922] border border-gray-800">
+        <div class="text-xs text-gray-400">Harga Buyback Instan</div>
+        <div class="text-2xl font-bold text-white mt-1">Rp 1.395.000 <span class="text-xs text-gray-400 font-normal">/gr</span></div>
+        <div class="text-xs text-blue-400 mt-2">● Cair dalam 30 detik</div>
+      </div>
+      <div class="p-5 rounded-2xl bg-[#161922] border border-gray-800">
+        <div class="text-xs text-gray-400">Stok Brankas Tersedia</div>
+        <div class="text-2xl font-bold text-emerald-400 mt-1">100% Terjamin</div>
+        <div class="text-xs text-gray-400 mt-2">Tersertifikasi SN Resmi</div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="max-w-4xl mx-auto w-full text-center text-xs text-gray-500 border-t border-gray-800/80 pt-4">
+    © 2026 PT Raja Emas Indonesia — HTML Preview Studio (Go + Templ + HTMX)
+  </footer>
+</body>
+</html>`
+		now := time.Now().Format(time.RFC3339)
+		_, _ = db.Exec(`
+			INSERT INTO previews (title, client_name, submit_date, html_code, client_note, boss_review, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`,
+			"Goldin – Prototype Landing Page v1",
+			"PT Goldin Indo Jaya / Raja Emas",
+			"2026-11-29",
+			sampleHTML,
+			"Prototype landing page Goldin v1 dengan informasi harga beli, buyback, dan indikator brankas 24K.",
+			"Tampilan sudah rapi dan sangat cepat dengan engine Go + Templ + HTMX.",
+			now,
+			now,
+		)
+	}
+}
+
+func queryPreviews(search string, page, limit int) (items []views.Preview, total int, totalAll int) {
+	if page < 1 {
+		page = 1
+	}
+	if limit < 1 {
+		limit = 15
+	}
+	offset := (page - 1) * limit
+
+	_ = db.QueryRow("SELECT COUNT(*) FROM previews").Scan(&totalAll)
+
+	var where string
+	var args []any
+	if search != "" {
+		where = "WHERE title LIKE ? OR client_name LIKE ? OR client_note LIKE ? OR boss_review LIKE ? OR CAST(id AS TEXT) LIKE ?"
+		like := "%" + search + "%"
+		args = []any{like, like, like, like, like}
+	}
+
+	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM previews %s", where)
+	_ = db.QueryRow(countQuery, args...).Scan(&total)
+
+	listArgs := append([]any{}, args...)
+	listArgs = append(listArgs, limit, offset)
+	rowsQuery := fmt.Sprintf(`
+		SELECT id, title, client_name, submit_date, html_code, client_note, boss_review, created_at, updated_at
+		FROM previews %s
+		ORDER BY id DESC
+		LIMIT ? OFFSET ?`, where)
+
+	rows, err := db.Query(rowsQuery, listArgs...)
+	if err != nil {
+		return nil, 0, totalAll
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var p views.Preview
+		if err := rows.Scan(&p.ID, &p.Title, &p.ClientName, &p.SubmitDate, &p.HTMLCode, &p.ClientNote, &p.BossReview, &p.CreatedAt, &p.UpdatedAt); err == nil {
+			items = append(items, p)
+		}
+	}
+	return items, total, totalAll
+}
+
+func getPreviewByID(id int64) (*views.Preview, error) {
+	var p views.Preview
+	err := db.QueryRow(`
+		SELECT id, title, client_name, submit_date, html_code, client_note, boss_review, created_at, updated_at
+		FROM previews WHERE id = ?`, id).Scan(
+		&p.ID, &p.Title, &p.ClientName, &p.SubmitDate, &p.HTMLCode, &p.ClientNote, &p.BossReview, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func buildPageData(r *http.Request, activeTab string, editItem *views.Preview) views.ListPageData {
+	search := strings.TrimSpace(r.URL.Query().Get("search"))
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	limit := 15
+	items, total, totalAll := queryPreviews(search, page, limit)
+	totalPages := int(math.Ceil(float64(total) / float64(limit)))
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	host := r.Host
+	if host == "" {
+		host = "htmlx.rajaemas.cloud"
+	}
+	return views.ListPageData{
+		Items:      items,
+		Search:     search,
+		Page:       page,
+		Limit:      limit,
+		Total:      total,
+		TotalAll:   totalAll,
+		TotalPages: totalPages,
+		Host:       host,
+		ActiveTab:  activeTab,
+		EditItem:   editItem,
+		TodayDate:  time.Now().Format("2006-01-02"),
+	}
+}
+
+func main() {
+	initDB()
+
+	mux := http.NewServeMux()
+
+	// Root full page
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		data := buildPageData(r, "list", nil)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = views.Page(data).Render(r.Context(), w)
+	})
+
+	// HTMX Partial: Switch to List View
+	mux.HandleFunc("/htmx/list", func(w http.ResponseWriter, r *http.Request) {
+		data := buildPageData(r, "list", nil)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = views.AppContent(data).Render(r.Context(), w)
+	})
+
+	// HTMX Partial: Table + Pagination only (for fast live search & pagination)
+	mux.HandleFunc("/htmx/table", func(w http.ResponseWriter, r *http.Request) {
+		data := buildPageData(r, "list", nil)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = views.TableCard(data).Render(r.Context(), w)
+	})
+
+	// HTMX Partial: Switch to Create or Edit Form View
+	mux.HandleFunc("/htmx/form", func(w http.ResponseWriter, r *http.Request) {
+		var editItem *views.Preview
+		if idStr := r.URL.Query().Get("id"); idStr != "" {
+			if id, err := strconv.ParseInt(idStr, 10, 64); err == nil {
+				editItem, _ = getPreviewByID(id)
+			}
+		}
+		data := buildPageData(r, "form", editItem)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = views.AppContent(data).Render(r.Context(), w)
+	})
+
+	// HTMX Partial: Open Preview Modal
+	mux.HandleFunc("/htmx/modal/", func(w http.ResponseWriter, r *http.Request) {
+		idStr := strings.TrimPrefix(r.URL.Path, "/htmx/modal/")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil {
+			http.Error(w, "Invalid ID", http.StatusBadRequest)
+			return
+		}
+		item, err := getPreviewByID(id)
+		if err != nil {
+			http.Error(w, "Not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = views.PreviewModal(*item).Render(r.Context(), w)
+	})
+
+	// HTMX Form Submit (Create or Update)
+	mux.HandleFunc("/htmx/previews", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		_ = r.ParseForm()
+		idStr := strings.TrimSpace(r.FormValue("id"))
+		title := strings.TrimSpace(r.FormValue("title"))
+		clientName := strings.TrimSpace(r.FormValue("client_name"))
+		submitDate := strings.TrimSpace(r.FormValue("submit_date"))
+		htmlCode := r.FormValue("html_code")
+		clientNote := strings.TrimSpace(r.FormValue("client_note"))
+		bossReview := strings.TrimSpace(r.FormValue("boss_review"))
+
+		now := time.Now().Format(time.RFC3339)
+
+		if idStr != "" {
+			if id, err := strconv.ParseInt(idStr, 10, 64); err == nil {
+				_, _ = db.Exec(`
+					UPDATE previews
+					SET title = ?, client_name = ?, submit_date = ?, html_code = ?, client_note = ?, boss_review = ?, updated_at = ?
+					WHERE id = ?`,
+					title, clientName, submitDate, htmlCode, clientNote, bossReview, now, id,
+				)
+			}
+		} else if title != "" && clientName != "" && htmlCode != "" {
+			_, _ = db.Exec(`
+				INSERT INTO previews (title, client_name, submit_date, html_code, client_note, boss_review, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				title, clientName, submitDate, htmlCode, clientNote, bossReview, now, now,
+			)
+		}
+
+		data := buildPageData(r, "list", nil)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = views.AppContent(data).Render(r.Context(), w)
+	})
+
+	// HTMX Delete Preview
+	mux.HandleFunc("/htmx/previews/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		idStr := strings.TrimPrefix(r.URL.Path, "/htmx/previews/")
+		if id, err := strconv.ParseInt(idStr, 10, 64); err == nil {
+			_, _ = db.Exec("DELETE FROM previews WHERE id = ?", id)
+		}
+		data := buildPageData(r, "list", nil)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = views.AppContent(data).Render(r.Context(), w)
+	})
+
+	// Raw HTML Render Endpoint (Fullscreen & Iframe)
+	mux.HandleFunc("/render/", func(w http.ResponseWriter, r *http.Request) {
+		idStr := strings.TrimPrefix(r.URL.Path, "/render/")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		item, err := getPreviewByID(id)
+		if err != nil {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("<!DOCTYPE html><html><body style='font-family:sans-serif;padding:2rem;'><h2>404 - Prototype HTML tidak ditemukan</h2></body></html>"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(item.HTMLCode))
+	})
+
+	// JSON Healthcheck API
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		var count int
+		err := db.QueryRow("SELECT COUNT(*) FROM previews").Scan(&count)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":     "ok",
+			"engine":     "Hyper-Performance (Go + Templ + HTMX)",
+			"dbActive":   err == nil,
+			"totalItems": count,
+			"host":       r.Host,
+		})
+	})
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "3000"
+	}
+	log.Printf("HTML Preview Studio (Go + Templ + HTMX) listening on 0.0.0.0:%s", port)
+	if err := http.ListenAndServe("0.0.0.0:"+port, mux); err != nil {
+		log.Fatal(err)
+	}
+}
