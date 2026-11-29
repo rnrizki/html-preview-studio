@@ -1,9 +1,14 @@
+FROM node:20-alpine AS css-builder
+
+WORKDIR /css
+RUN npm install tailwindcss@3.4.15
+COPY views ./views
+RUN printf "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n" > input.css && \
+    ./node_modules/.bin/tailwindcss -i input.css -o app.css --content "./views/**/*.templ" --minify
+
 FROM golang:1.23-alpine AS builder
 
-RUN apk add --no-cache git ca-certificates tzdata curl && \
-    curl -sLO https://github.com/tailwindlabs/tailwindcss/releases/download/v3.4.15/tailwindcss-linux-x64-musl && \
-    chmod +x tailwindcss-linux-x64-musl && \
-    mv tailwindcss-linux-x64-musl /usr/local/bin/tailwindcss
+RUN apk add --no-cache git ca-certificates tzdata
 
 WORKDIR /src
 
@@ -12,10 +17,7 @@ RUN go install github.com/a-h/templ/cmd/templ@v0.3.833
 
 COPY go.mod ./
 COPY . .
-
-# Compile minified static Tailwind CSS into assets/app.css for //go:embed
-RUN printf "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n" > /tmp/tw.css && \
-    tailwindcss -i /tmp/tw.css -o ./assets/app.css --content "./views/**/*.templ" --minify
+COPY --from=css-builder /css/app.css ./assets/app.css
 
 # Generate Go code from .templ files and tidy dependencies
 RUN templ generate && go mod tidy
