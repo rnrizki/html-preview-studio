@@ -434,6 +434,37 @@ func newUploadID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// xdcTagLiteralPattern mencari literal "<x-dc" yang bukan elemen asli.
+var xdcTagLiteralPattern = regexp.MustCompile(`<x-dc`)
+
+// realXdcElementPattern mencari elemen komponen sebenarnya.
+var realXdcElementPattern = regexp.MustCompile(`<x-dc(?:\s[^<>]*)?>`)
+
+var scriptBlockPattern = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
+
+// fixXdcRuntimeMarkers mengatasi bug template design-tool: runtime-nya mencari
+// komponen dengan regex /<x-dc(?:\s[^>]*)?>/ atas teks dokumen. Bila di dalam
+// <script> ada string seperti "has no <x-dc> block", regex itu menemukan teks
+// JS tersebut lebih dulu daripada elemen <x-dc> asli, sehingga template yang
+// diekstrak jadi potongan JS dan halaman tampil kosong saat disajikan via HTTP.
+// Literal tersebut di-escape menjadi \x3cx-dc agar tidak ikut cocok, tanpa
+// mengubah perilaku JavaScript-nya (\x3c adalah karakter '<').
+func fixXdcRuntimeMarkers(htmlCode string) string {
+	if !strings.Contains(htmlCode, "<x-dc") {
+		return htmlCode
+	}
+	// Bila tidak ada elemen asli, tidak ada yang bisa diperbaiki.
+	if !realXdcElementPattern.MatchString(htmlCode) {
+		return htmlCode
+	}
+	return scriptBlockPattern.ReplaceAllStringFunc(htmlCode, func(block string) string {
+		if !strings.Contains(block, "<x-dc") {
+			return block
+		}
+		return xdcTagLiteralPattern.ReplaceAllString(block, `\x3cx-dc`)
+	})
+}
+
 // migrateInlineImages mengubah data lama: gambar base64 inline dipindah ke tabel
 // uploads sekali saja saat startup. Idempotent karena setelah diproses tidak ada
 // lagi pola data:image/...;base64 di html_code.
@@ -710,7 +741,7 @@ func main() {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(item.HTMLCode))
+		_, _ = w.Write([]byte(fixXdcRuntimeMarkers(item.HTMLCode)))
 	})
 
 	// JSON Healthcheck API
