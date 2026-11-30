@@ -98,6 +98,7 @@ func initDB() {
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		title TEXT NOT NULL,
 		client_name TEXT NOT NULL,
+		project_tag TEXT DEFAULT '',
 		submit_date TEXT NOT NULL,
 		html_code TEXT NOT NULL,
 		client_note TEXT DEFAULT '',
@@ -110,6 +111,19 @@ func initDB() {
 	`
 	if _, err := db.Exec(schema); err != nil {
 		log.Fatalf("Failed to initialize schema: %v", err)
+	}
+
+	// Idempotent migration: tambahkan kolom project_tag untuk database lama
+	// (CREATE TABLE IF NOT EXISTS tidak menambah kolom pada tabel yang sudah ada).
+	if _, err := db.Exec(`ALTER TABLE previews ADD COLUMN project_tag TEXT DEFAULT ''`); err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+			log.Printf("migration project_tag: %v", err)
+		}
+	}
+
+	// Index dibuat setelah migrasi agar database lama (tanpa project_tag) tetap aman.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_previews_project_tag ON previews(project_tag)`); err != nil {
+		log.Printf("index project_tag: %v", err)
 	}
 
 	var count int
@@ -177,11 +191,12 @@ func initDB() {
 </html>`
 		now := time.Now().Format(time.RFC3339)
 		_, _ = db.Exec(`
-			INSERT INTO previews (title, client_name, submit_date, html_code, client_note, boss_review, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO previews (title, client_name, project_tag, submit_date, html_code, client_note, boss_review, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`,
 			"Goldin – Prototype Landing Page v1",
 			"PT Goldin Indo Jaya / Raja Emas",
+			"Goldin, Landing Page",
 			"2026-11-29",
 			sampleHTML,
 			"Prototype landing page Goldin v1 dengan informasi harga beli, buyback, dan indikator brankas 24K.",
@@ -193,7 +208,7 @@ func initDB() {
 }
 
 // 2. Projection Optimization: Omit large html_code column from list queries
-func queryPreviews(search string, page, limit int) (items []views.Preview, total int, totalAll int) {
+func queryPreviews(search, tag, sort string, page, limit int) (items []views.Preview, total int, totalAll int) {
 	if page < 1 {
 		page = 1
 	}
@@ -204,28 +219,44 @@ func queryPreviews(search string, page, limit int) (items []views.Preview, total
 
 	_ = db.QueryRow("SELECT COUNT(*) FROM previews").Scan(&totalAll)
 
-	var where string
+	var conds []string
 	var args []any
 	if search != "" {
-		where = "WHERE title LIKE ? OR client_name LIKE ? OR client_note LIKE ? OR boss_review LIKE ? OR CAST(id AS TEXT) LIKE ?"
+		conds = append(conds, "(title LIKE ? OR client_name LIKE ? OR project_tag LIKE ? OR client_note LIKE ? OR boss_review LIKE ? OR CAST(id AS TEXT) LIKE ?)")
 		like := "%" + search + "%"
-		args = []any{like, like, like, like, like}
+		args = append(args, like, like, like, like, like, like)
+	}
+	if tag != "" {
+		// Filter per-tag secara aman: cocokkan item tunggal di dalam daftar dipisah koma.
+		conds = append(conds, "(',' || REPLACE(LOWER(project_tag), ' ', '') || ',') LIKE ?")
+		args = append(args, "%,"+strings.ToLower(strings.ReplaceAll(tag, " ", ""))+",%")
 	}
 
-	if search == "" {
-		total = totalAll
-	} else {
-		countQuery := fmt.Sprintf("SELECT COUNT(*) FROM previews %s", where)
-		_ = db.QueryRow(countQuery, args...).Scan(&total)
+	where := ""
+	if len(conds) > 0 {
+		where = "WHERE " + strings.Join(conds, " AND ")
+	}
+
+	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM previews %s", where)
+	_ = db.QueryRow(countQuery, args...).Scan(&total)
+
+	orderBy := "id DESC"
+	switch sort {
+	case "oldest":
+		orderBy = "id ASC"
+	case "title":
+		orderBy = "LOWER(title) ASC"
+	case "tag":
+		orderBy = "LOWER(project_tag) ASC, id DESC"
 	}
 
 	listArgs := append([]any{}, args...)
 	listArgs = append(listArgs, limit, offset)
 	rowsQuery := fmt.Sprintf(`
-		SELECT id, title, client_name, submit_date, client_note, boss_review, created_at, updated_at
+		SELECT id, title, client_name, project_tag, submit_date, client_note, boss_review, created_at, updated_at
 		FROM previews %s
-		ORDER BY id DESC
-		LIMIT ? OFFSET ?`, where)
+		ORDER BY %s
+		LIMIT ? OFFSET ?`, where, orderBy)
 
 	rows, err := db.Query(rowsQuery, listArgs...)
 	if err != nil {
@@ -235,34 +266,72 @@ func queryPreviews(search string, page, limit int) (items []views.Preview, total
 
 	for rows.Next() {
 		var p views.Preview
-		if err := rows.Scan(&p.ID, &p.Title, &p.ClientName, &p.SubmitDate, &p.ClientNote, &p.BossReview, &p.CreatedAt, &p.UpdatedAt); err == nil {
+		var tag sql.NullString
+		if err := rows.Scan(&p.ID, &p.Title, &p.ClientName, &tag, &p.SubmitDate, &p.ClientNote, &p.BossReview, &p.CreatedAt, &p.UpdatedAt); err == nil {
+			p.ProjectTag = tag.String
 			items = append(items, p)
 		}
 	}
 	return items, total, totalAll
 }
 
+// queryTags mengumpulkan semua tags/project unik + jumlah pemakaian untuk chip filter.
+func queryTags() []views.TagCount {
+	rows, err := db.Query(`SELECT project_tag FROM previews WHERE project_tag IS NOT NULL AND project_tag != ''`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	counts := map[string]int{}
+	order := []string{}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			continue
+		}
+		for _, t := range views.SplitTags(raw) {
+			if _, ok := counts[t]; !ok {
+				order = append(order, t)
+			}
+			counts[t]++
+		}
+	}
+	out := make([]views.TagCount, 0, len(order))
+	for _, t := range order {
+		out = append(out, views.TagCount{Name: t, Count: counts[t]})
+	}
+	return out
+}
+
 func getPreviewByID(id int64) (*views.Preview, error) {
 	var p views.Preview
+	var tag sql.NullString
 	err := db.QueryRow(`
-		SELECT id, title, client_name, submit_date, html_code, client_note, boss_review, created_at, updated_at
+		SELECT id, title, client_name, project_tag, submit_date, html_code, client_note, boss_review, created_at, updated_at
 		FROM previews WHERE id = ?`, id).Scan(
-		&p.ID, &p.Title, &p.ClientName, &p.SubmitDate, &p.HTMLCode, &p.ClientNote, &p.BossReview, &p.CreatedAt, &p.UpdatedAt,
+		&p.ID, &p.Title, &p.ClientName, &tag, &p.SubmitDate, &p.HTMLCode, &p.ClientNote, &p.BossReview, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+	p.ProjectTag = tag.String
 	return &p, nil
 }
 
 func buildPageData(r *http.Request, activeTab string, editItem *views.Preview) views.ListPageData {
 	search := strings.TrimSpace(r.URL.Query().Get("search"))
+	tagFilter := strings.TrimSpace(r.URL.Query().Get("tag"))
+	sort := strings.TrimSpace(r.URL.Query().Get("sort"))
+	if sort == "" {
+		sort = "newest"
+	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	if page < 1 {
 		page = 1
 	}
 	limit := 15
-	items, total, totalAll := queryPreviews(search, page, limit)
+	items, total, totalAll := queryPreviews(search, tagFilter, sort, page, limit)
 	totalPages := int(math.Ceil(float64(total) / float64(limit)))
 	if totalPages < 1 {
 		totalPages = 1
@@ -273,7 +342,10 @@ func buildPageData(r *http.Request, activeTab string, editItem *views.Preview) v
 	}
 	return views.ListPageData{
 		Items:      items,
+		Tags:       queryTags(),
 		Search:     search,
+		TagFilter:  tagFilter,
+		Sort:       sort,
 		Page:       page,
 		Limit:      limit,
 		Total:      total,
@@ -329,7 +401,7 @@ func main() {
 	mux.HandleFunc("/htmx/table", func(w http.ResponseWriter, r *http.Request) {
 		data := buildPageData(r, "list", nil)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = views.TableCard(data).Render(r.Context(), w)
+		_ = views.TableResponse(data).Render(r.Context(), w)
 	})
 
 	// HTMX Partial: Switch to Create or Edit Form View
@@ -372,6 +444,7 @@ func main() {
 		idStr := strings.TrimSpace(r.FormValue("id"))
 		title := strings.TrimSpace(r.FormValue("title"))
 		clientName := strings.TrimSpace(r.FormValue("client_name"))
+		projectTag := strings.TrimSpace(r.FormValue("project_tag"))
 		submitDate := strings.TrimSpace(r.FormValue("submit_date"))
 		htmlCode := r.FormValue("html_code")
 		clientNote := strings.TrimSpace(r.FormValue("client_note"))
@@ -383,16 +456,16 @@ func main() {
 			if id, err := strconv.ParseInt(idStr, 10, 64); err == nil {
 				_, _ = db.Exec(`
 					UPDATE previews
-					SET title = ?, client_name = ?, submit_date = ?, html_code = ?, client_note = ?, boss_review = ?, updated_at = ?
+					SET title = ?, client_name = ?, project_tag = ?, submit_date = ?, html_code = ?, client_note = ?, boss_review = ?, updated_at = ?
 					WHERE id = ?`,
-					title, clientName, submitDate, htmlCode, clientNote, bossReview, now, id,
+					title, clientName, projectTag, submitDate, htmlCode, clientNote, bossReview, now, id,
 				)
 			}
 		} else if title != "" && clientName != "" && htmlCode != "" {
 			_, _ = db.Exec(`
-				INSERT INTO previews (title, client_name, submit_date, html_code, client_note, boss_review, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				title, clientName, submitDate, htmlCode, clientNote, bossReview, now, now,
+				INSERT INTO previews (title, client_name, project_tag, submit_date, html_code, client_note, boss_review, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				title, clientName, projectTag, submitDate, htmlCode, clientNote, bossReview, now, now,
 			)
 		}
 
