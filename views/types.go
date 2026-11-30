@@ -42,6 +42,10 @@ type ListPageData struct {
 	ActiveTab  string // "list" or "form"
 	EditItem   *Preview
 	TodayDate  string
+	// Lazy-load metadata kode HTML: form edit tidak lagi mengirim seluruh html_code
+	// (bisa berisi gambar base64 puluhan MB). Kode dimuat terpisah via HTMX.
+	HTMLCodeSize int64
+	HasHTMLCode  bool
 }
 
 func FormatIndoDate(isoStr string) string {
@@ -59,6 +63,18 @@ func FormatIndoDate(isoStr string) string {
 
 func IntToStr(v int) string {
 	return strconv.Itoa(v)
+}
+
+// HumanSize menampilkan ukuran byte dalam bentuk ringkas (KB/MB).
+func HumanSize(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }
 
 func Int64ToStr(v int64) string {

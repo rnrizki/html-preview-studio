@@ -2,8 +2,11 @@ package main
 
 import (
 	"compress/gzip"
+	"crypto/rand"
 	"database/sql"
 	"embed"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html-preview-studio/views"
@@ -14,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,6 +112,13 @@ func initDB() {
 	);
 	CREATE INDEX IF NOT EXISTS idx_previews_title ON previews(title);
 	CREATE INDEX IF NOT EXISTS idx_previews_client ON previews(client_name);
+	CREATE TABLE IF NOT EXISTS uploads (
+		id TEXT PRIMARY KEY,
+		mime TEXT NOT NULL,
+		data BLOB NOT NULL,
+		size INTEGER NOT NULL,
+		created_at TEXT NOT NULL
+	);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		log.Fatalf("Failed to initialize schema: %v", err)
@@ -125,6 +136,9 @@ func initDB() {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_previews_project_tag ON previews(project_tag)`); err != nil {
 		log.Printf("index project_tag: %v", err)
 	}
+
+	// Migrasi sekali jalan: gambar base64 inline dipindah ke /static/uploads.
+	migrateInlineImages()
 
 	var count int
 	_ = db.QueryRow("SELECT COUNT(*) FROM previews").Scan(&count)
@@ -319,6 +333,119 @@ func getPreviewByID(id int64) (*views.Preview, error) {
 	return &p, nil
 }
 
+// getPreviewMetaByID mengambil metadata preview TANPA kolom html_code.
+// Dipakai form edit agar respons tetap kecil: html_code bisa berisi gambar
+// base64 berukuran puluhan MB dan itu penyebab utama klik "edit" terasa lambat.
+func getPreviewMetaByID(id int64) (*views.Preview, int64, error) {
+	var p views.Preview
+	var tag sql.NullString
+	var size int64
+	err := db.QueryRow(`
+		SELECT id, title, client_name, project_tag, submit_date, client_note, boss_review, created_at, updated_at,
+		       COALESCE(LENGTH(html_code), 0)
+		FROM previews WHERE id = ?`, id).Scan(
+		&p.ID, &p.Title, &p.ClientName, &tag, &p.SubmitDate, &p.ClientNote, &p.BossReview, &p.CreatedAt, &p.UpdatedAt, &size,
+	)
+	if err != nil {
+		return nil, 0, err
+	}
+	p.ProjectTag = tag.String
+	return &p, size, nil
+}
+
+// getHTMLCodeByID hanya mengambil kolom html_code (untuk lazy-load di form edit).
+func getHTMLCodeByID(id int64) (string, error) {
+	var code sql.NullString
+	err := db.QueryRow(`SELECT html_code FROM previews WHERE id = ?`, id).Scan(&code)
+	return code.String, err
+}
+
+// dataURIPattern mencocokkan gambar inline base64 di dalam kode HTML.
+var dataURIPattern = regexp.MustCompile(`data:(image/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)`)
+
+// externalizeDataURIs memindahkan gambar base64 inline ke tabel uploads lalu
+// mengganti src-nya menjadi /static/uploads/<id>. Ini mengecilkan html_code
+// secara drastis sehingga list, render, dan form edit jadi ringan.
+func externalizeDataURIs(htmlCode string) (string, int) {
+	if !strings.Contains(htmlCode, "data:image") {
+		return htmlCode, 0
+	}
+	extracted := 0
+	out := dataURIPattern.ReplaceAllStringFunc(htmlCode, func(match string) string {
+		sub := dataURIPattern.FindStringSubmatch(match)
+		if len(sub) != 3 {
+			return match
+		}
+		mime := strings.ToLower(sub[1])
+		raw, err := base64.StdEncoding.DecodeString(sub[2])
+		if err != nil {
+			// Coba varian tanpa padding (sebagian generator membuang '=').
+			raw, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(sub[2], "="))
+			if err != nil {
+				return match
+			}
+		}
+		// Batas aman: lewati file absurd (>16MB) agar tidak memblokir request.
+		if len(raw) == 0 || len(raw) > 16<<20 {
+			return match
+		}
+		id, err := newUploadID()
+		if err != nil {
+			return match
+		}
+		if _, err := db.Exec(`INSERT OR IGNORE INTO uploads (id, mime, data, size, created_at) VALUES (?, ?, ?, ?, ?)`,
+			id, mime, raw, len(raw), time.Now().Format(time.RFC3339)); err != nil {
+			return match
+		}
+		extracted++
+		return "/static/uploads/" + id
+	})
+	return out, extracted
+}
+
+func newUploadID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// migrateInlineImages mengubah data lama: gambar base64 inline dipindah ke tabel
+// uploads sekali saja saat startup. Idempotent karena setelah diproses tidak ada
+// lagi pola data:image/...;base64 di html_code.
+func migrateInlineImages() {
+	rows, err := db.Query(`SELECT id, html_code FROM previews WHERE html_code LIKE '%data:image%base64%'`)
+	if err != nil {
+		return
+	}
+	type pending struct {
+		id   int64
+		code string
+	}
+	var items []pending
+	for rows.Next() {
+		var p pending
+		if err := rows.Scan(&p.id, &p.code); err == nil {
+			items = append(items, p)
+		}
+	}
+	rows.Close()
+	for _, it := range items {
+		newCode, n := externalizeDataURIs(it.code)
+		if n == 0 {
+			continue
+		}
+		before, after := len(it.code), len(newCode)
+		if _, err := db.Exec(`UPDATE previews SET html_code = ?, updated_at = ? WHERE id = ?`,
+			newCode, time.Now().Format(time.RFC3339), it.id); err != nil {
+			log.Printf("migrasi gambar inline #%d: %v", it.id, err)
+			continue
+		}
+		log.Printf("migrasi gambar inline #%d: %d gambar dipindah ke /static/uploads (%d -> %d bytes)", it.id, n, before, after)
+	}
+}
+
 func buildPageData(r *http.Request, activeTab string, editItem *views.Preview) views.ListPageData {
 	search := strings.TrimSpace(r.URL.Query().Get("search"))
 	tagFilter := strings.TrimSpace(r.URL.Query().Get("tag"))
@@ -407,14 +534,35 @@ func main() {
 	// HTMX Partial: Switch to Create or Edit Form View
 	mux.HandleFunc("/htmx/form", func(w http.ResponseWriter, r *http.Request) {
 		var editItem *views.Preview
+		var htmlSize int64
 		if idStr := r.URL.Query().Get("id"); idStr != "" {
 			if id, err := strconv.ParseInt(idStr, 10, 64); err == nil {
-				editItem, _ = getPreviewByID(id)
+				// Metadata saja (tanpa html_code) supaya respons form tetap kecil.
+				editItem, htmlSize, _ = getPreviewMetaByID(id)
 			}
 		}
 		data := buildPageData(r, "form", editItem)
+		data.HTMLCodeSize = htmlSize
+		data.HasHTMLCode = htmlSize > 0
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = views.AppContent(data).Render(r.Context(), w)
+	})
+
+	// HTMX Partial: Lazy-load kode HTML ke textarea form edit
+	mux.HandleFunc("/htmx/code", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("id")), 10, 64)
+		if err != nil {
+			http.Error(w, "Invalid ID", http.StatusBadRequest)
+			return
+		}
+		code, err := getHTMLCodeByID(id)
+		if err != nil {
+			http.Error(w, "Not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = views.CodeTextarea(code).Render(r.Context(), w)
 	})
 
 	// HTMX Partial: Open Preview Modal
@@ -449,17 +597,32 @@ func main() {
 		htmlCode := r.FormValue("html_code")
 		clientNote := strings.TrimSpace(r.FormValue("client_note"))
 		bossReview := strings.TrimSpace(r.FormValue("boss_review"))
+		// Ditandai "1" oleh form edit saat kode belum dimuat (lazy-load).
+		codeUntouched := r.FormValue("code_untouched") == "1"
 
 		now := time.Now().Format(time.RFC3339)
 
+		// Gambar base64 inline dipindah ke /static/uploads supaya html_code tetap kecil.
+		htmlCode, _ = externalizeDataURIs(htmlCode)
+
 		if idStr != "" {
 			if id, err := strconv.ParseInt(idStr, 10, 64); err == nil {
-				_, _ = db.Exec(`
-					UPDATE previews
-					SET title = ?, client_name = ?, project_tag = ?, submit_date = ?, html_code = ?, client_note = ?, boss_review = ?, updated_at = ?
-					WHERE id = ?`,
-					title, clientName, projectTag, submitDate, htmlCode, clientNote, bossReview, now, id,
-				)
+				if codeUntouched {
+					// Kode tidak dimuat di form: pertahankan html_code lama apa adanya.
+					_, _ = db.Exec(`
+						UPDATE previews
+						SET title = ?, client_name = ?, project_tag = ?, submit_date = ?, client_note = ?, boss_review = ?, updated_at = ?
+						WHERE id = ?`,
+						title, clientName, projectTag, submitDate, clientNote, bossReview, now, id,
+					)
+				} else {
+					_, _ = db.Exec(`
+						UPDATE previews
+						SET title = ?, client_name = ?, project_tag = ?, submit_date = ?, html_code = ?, client_note = ?, boss_review = ?, updated_at = ?
+						WHERE id = ?`,
+						title, clientName, projectTag, submitDate, htmlCode, clientNote, bossReview, now, id,
+					)
+				}
 			}
 		} else if title != "" && clientName != "" && htmlCode != "" {
 			_, _ = db.Exec(`
@@ -487,6 +650,25 @@ func main() {
 		data := buildPageData(r, "list", nil)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = views.AppContent(data).Render(r.Context(), w)
+	})
+
+	// Gambar hasil ekstraksi base64 (disimpan di tabel uploads)
+	mux.HandleFunc("/static/uploads/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/static/uploads/")
+		if id == "" || strings.ContainsAny(id, "/\\.") {
+			http.NotFound(w, r)
+			return
+		}
+		var mime string
+		var data []byte
+		if err := db.QueryRow(`SELECT mime, data FROM uploads WHERE id = ?`, id).Scan(&mime, &data); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		_, _ = w.Write(data)
 	})
 
 	// Raw HTML Render Endpoint

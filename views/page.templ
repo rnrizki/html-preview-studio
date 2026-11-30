@@ -79,6 +79,10 @@ templ Page(data ListPageData) {
 				}
 				function previewLiveFromEditor() {
 					const htmlEl = document.getElementById('input-html');
+					if (!htmlEl && document.getElementById('code-slot')) {
+						alert('Klik "Muat Kode HTML" terlebih dahulu untuk melihat preview.');
+						return;
+					}
 					if (!htmlEl || !htmlEl.value.trim()) {
 						alert('Masukkan kode HTML terlebih dahulu untuk melihat preview.');
 						return;
@@ -642,20 +646,54 @@ templ FormSection(data ListPageData) {
 						</label>
 						<div class="flex items-center gap-3 text-xs">
 							<span id="char-counter" class="text-slate-400 font-medium">
-								{ fmt.Sprintf("%d characters", len(editVal(data.EditItem, "html_code", ""))) }
+								if data.HasHTMLCode {
+									{ fmt.Sprintf("%s tersimpan", HumanSize(data.HTMLCodeSize)) }
+								} else {
+									0 characters
+								}
 							</span>
 							<button type="button" onclick="clearHtmlCode()" class="text-slate-500 hover:text-rose-600 font-semibold transition">Clear</button>
 						</div>
 					</div>
-					<textarea
-						id="input-html"
-						name="html_code"
-						required
-						rows="12"
-						oninput="updateCharCount()"
-						placeholder="Paste kode HTML lengkap di sini (contoh: <!doctype html><html lang='id'><head>...)..."
-						class="w-full p-4 rounded-xl code-editor text-xs sm:text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500 transition resize-y"
-					>{ editVal(data.EditItem, "html_code", "") }</textarea>
+					if data.EditItem != nil && data.HasHTMLCode {
+						<!-- Lazy-load: kode HTML tidak dikirim bersama form agar klik edit tetap instan -->
+						<div id="code-slot">
+							<div class="rounded-xl border border-slate-200 bg-slate-50/70 p-5 text-center">
+								<p class="text-sm text-slate-600 font-medium">
+									Kode HTML disembunyikan agar halaman ini terbuka cepat
+									<span class="text-slate-400">({ HumanSize(data.HTMLCodeSize) } tersimpan)</span>.
+								</p>
+								<p class="text-[11px] text-slate-500 mt-1">
+									Simpan perubahan tanpa memuat kode akan mempertahankan kode lama.
+								</p>
+								<button
+									type="button"
+									hx-get={ fmt.Sprintf("/htmx/code?id=%d", data.EditItem.ID) }
+									hx-target="#code-slot"
+									hx-swap="innerHTML"
+									hx-indicator="#code-loading"
+									class="mt-3 px-4 py-2 rounded-lg bg-white hover:bg-blue-50 text-blue-600 border border-blue-200 text-xs font-bold inline-flex items-center gap-2 transition"
+								>
+									<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+										<path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
+									</svg>
+									<span>Muat Kode HTML</span>
+								</button>
+								<span id="code-loading" class="htmx-indicator ml-2 text-xs text-slate-500 font-medium">Memuat…</span>
+							</div>
+						</div>
+						<input type="hidden" name="code_untouched" id="code-untouched" value="1"/>
+					} else {
+						<textarea
+							id="input-html"
+							name="html_code"
+							required
+							rows="12"
+							oninput="updateCharCount()"
+							placeholder="Paste kode HTML lengkap di sini (contoh: <!doctype html><html lang='id'><head>...)..."
+							class="w-full p-4 rounded-xl code-editor text-xs sm:text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500 transition resize-y"
+						></textarea>
+					}
 				</div>
 				<!-- Catatan Uploader & Review Atasan -->
 				<div class="grid grid-cols-1 sm:grid-cols-2 gap-5">
@@ -722,6 +760,20 @@ templ FormSection(data ListPageData) {
 			</form>
 		</div>
 	</section>
+}
+
+templ CodeTextarea(code string) {
+	<textarea
+		id="input-html"
+		name="html_code"
+		required
+		rows="12"
+		oninput="updateCharCount()"
+		placeholder="Paste kode HTML lengkap di sini (contoh: <!doctype html><html lang='id'><head>...)..."
+		class="w-full p-4 rounded-xl code-editor text-xs sm:text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500 transition resize-y"
+	>{ code }</textarea>
+	<span id="char-counter" class="text-slate-400 font-medium" hx-swap-oob="true">{ fmt.Sprintf("%d characters", len(code)) }</span>
+	<input type="hidden" name="code_untouched" id="code-untouched" value="0" hx-swap-oob="true"/>
 }
 
 templ PreviewModal(item Preview) {
