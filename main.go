@@ -44,7 +44,28 @@ type gzipResponseWriter struct {
 }
 
 func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	// Content-Length yang di-set handler tidak valid lagi setelah dikompresi.
+	g.Header().Del("Content-Length")
 	return g.Writer.Write(b)
+}
+
+// compressibleRequest menentukan apakah respons boleh di-gzip. Aset biner
+// (gambar, font, arsip) sudah terkompresi sehingga tidak perlu dan justru
+// merusak Content-Length yang di-set handler.
+func compressibleRequest(r *http.Request) bool {
+	p := r.URL.Path
+	switch {
+	case strings.HasPrefix(p, "/static/uploads/"):
+		return false
+	case strings.HasSuffix(p, ".png"), strings.HasSuffix(p, ".jpg"),
+		strings.HasSuffix(p, ".jpeg"), strings.HasSuffix(p, ".gif"),
+		strings.HasSuffix(p, ".webp"), strings.HasSuffix(p, ".avif"),
+		strings.HasSuffix(p, ".ico"), strings.HasSuffix(p, ".woff"),
+		strings.HasSuffix(p, ".woff2"), strings.HasSuffix(p, ".ttf"),
+		strings.HasSuffix(p, ".zip"), strings.HasSuffix(p, ".gz"):
+		return false
+	}
+	return true
 }
 
 // Middleware: Enterprise Security Headers + Gzip Compression
@@ -59,7 +80,9 @@ func withOptimizationMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Vary", "Accept-Encoding")
 
 		// 2. High-Speed Gzip Compression via sync.Pool
-		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		// Jangan kompres aset biner (gambar/font): sudah terkompresi dan handler
+		// men-set Content-Length asli, sehingga gzip membuat header tidak cocok.
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") && compressibleRequest(r) {
 			w.Header().Set("Content-Encoding", "gzip")
 			w.Header().Del("Content-Length")
 
