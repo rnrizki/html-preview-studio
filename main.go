@@ -440,7 +440,38 @@ var xdcTagLiteralPattern = regexp.MustCompile(`<x-dc`)
 // realXdcElementPattern mencari elemen komponen sebenarnya.
 var realXdcElementPattern = regexp.MustCompile(`<x-dc(?:\s[^<>]*)?>`)
 
-var scriptBlockPattern = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
+// scriptElementPattern mencocokkan satu elemen <script> lengkap dengan isinya.
+// Group 1 berisi atribut-atribut pada tag pembuka.
+var scriptElementPattern = regexp.MustCompile(`(?is)<script\b([^>]*)>.*?</script>`)
+
+// scriptTypePattern mengambil nilai atribut type pada tag pembuka <script>.
+var scriptTypePattern = regexp.MustCompile(`(?i)\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
+
+// executableScriptType melaporkan apakah isi blok <script> dijalankan browser
+// sebagai JavaScript. Hanya blok seperti inilah yang aman di-escape: blok data
+// seperti type="__bundler/template" atau type="text/x-dc" berisi markup/JSON
+// literal yang akan rusak bila ditambahi escape \x3c.
+func executableScriptType(attrs string) bool {
+	m := scriptTypePattern.FindStringSubmatch(attrs)
+	if m == nil {
+		// Tanpa atribut type, browser mengeksekusi isinya sebagai JavaScript.
+		return true
+	}
+	value := m[1] + m[2] + m[3]
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "module", "text/javascript", "application/javascript",
+		"text/ecmascript", "application/ecmascript":
+		return true
+	}
+	return false
+}
+
+// hasRealXdcElement melaporkan apakah dokumen punya elemen <x-dc> di luar blok
+// <script>. Dokumen "packed" menyimpan seluruh markup di dalam script bundler,
+// sehingga elemen di dalam script bukan elemen yang dirender browser.
+func hasRealXdcElement(htmlCode string) bool {
+	return realXdcElementPattern.MatchString(scriptElementPattern.ReplaceAllString(htmlCode, ""))
+}
 
 // fixXdcRuntimeMarkers mengatasi bug template design-tool: runtime-nya mencari
 // komponen dengan regex /<x-dc(?:\s[^>]*)?>/ atas teks dokumen. Bila di dalam
@@ -453,15 +484,25 @@ func fixXdcRuntimeMarkers(htmlCode string) string {
 	if !strings.Contains(htmlCode, "<x-dc") {
 		return htmlCode
 	}
-	// Bila tidak ada elemen asli, tidak ada yang bisa diperbaiki.
-	if !realXdcElementPattern.MatchString(htmlCode) {
+	// Bila tidak ada elemen asli di luar script, dokumen ini "packed" dan tidak
+	// melewati jalur fetch() runtime, jadi tidak boleh diubah sama sekali.
+	if !hasRealXdcElement(htmlCode) {
 		return htmlCode
 	}
-	return scriptBlockPattern.ReplaceAllStringFunc(htmlCode, func(block string) string {
+	return scriptElementPattern.ReplaceAllStringFunc(htmlCode, func(block string) string {
 		if !strings.Contains(block, "<x-dc") {
 			return block
 		}
-		return xdcTagLiteralPattern.ReplaceAllString(block, `\x3cx-dc`)
+		sub := scriptElementPattern.FindStringSubmatch(block)
+		if len(sub) < 2 || !executableScriptType(sub[1]) {
+			return block
+		}
+		open := strings.Index(block, ">")
+		if open < 0 {
+			return block
+		}
+		head, body := block[:open+1], block[open+1:]
+		return head + xdcTagLiteralPattern.ReplaceAllString(body, `\x3cx-dc`)
 	})
 }
 
